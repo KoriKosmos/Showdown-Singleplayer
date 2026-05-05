@@ -48,8 +48,136 @@ def _format_type(pokemon: Pokemon) -> str:
     return "/".join(types) if types else "Unknown"
 
 
+def _describe_move_effect(move: Move) -> str:
+    """
+    Generate a human-readable effect description from the Move object's
+    structured attributes. This tells the LLM what the move actually DOES.
+    """
+    effects = []
+
+    # Stat boosts on target
+    boosts = getattr(move, "boosts", None)
+    if boosts:
+        for stat, val in boosts.items():
+            direction = "raises" if val > 0 else "lowers"
+            effects.append(f"{direction} target's {stat.upper()} by {abs(val)}")
+
+    # Self-stat changes
+    self_boost = getattr(move, "self_boost", None)
+    if self_boost:
+        for stat, val in self_boost.items():
+            direction = "raises" if val > 0 else "lowers"
+            effects.append(f"{direction} user's {stat.upper()} by {abs(val)}")
+
+    # Status infliction
+    status = getattr(move, "status", None)
+    if status:
+        status_names = {
+            "BRN": "burns", "PAR": "paralyzes", "SLP": "puts to sleep",
+            "PSN": "poisons", "TOX": "badly poisons", "FRZ": "freezes",
+        }
+        effects.append(status_names.get(status.name, f"inflicts {status.name}"))
+
+    # Volatile status
+    volatile = getattr(move, "volatile_status", None)
+    if volatile:
+        vol_names = {
+            "LEECH_SEED": "plants Leech Seed (drains HP each turn)",
+            "SUBSTITUTE": "creates a Substitute (costs 25% HP)",
+            "CONFUSION": "confuses the target",
+            "ENCORE": "locks target into their last move",
+            "TAUNT": "prevents target from using status moves",
+            "DISABLE": "disables target's last move",
+            "YAWN": "makes target drowsy (sleeps next turn)",
+        }
+        effects.append(vol_names.get(volatile.name, volatile.name.lower().replace("_", " ")))
+
+    # Side conditions
+    side_cond = getattr(move, "side_condition", None)
+    if side_cond:
+        side_names = {
+            "STEALTH_ROCK": "sets Stealth Rock (damages foes on switch-in)",
+            "SPIKES": "sets Spikes (damages grounded foes on switch-in)",
+            "TOXIC_SPIKES": "sets Toxic Spikes (poisons grounded foes on switch-in)",
+            "STICKY_WEB": "sets Sticky Web (lowers foes' Speed on switch-in)",
+            "REFLECT": "sets Reflect (halves physical damage for 5 turns)",
+            "LIGHT_SCREEN": "sets Light Screen (halves special damage for 5 turns)",
+            "AURORA_VEIL": "sets Aurora Veil (halves all damage for 5 turns)",
+        }
+        effects.append(side_names.get(side_cond.name, side_cond.name.lower().replace("_", " ")))
+
+    # Healing
+    heal = getattr(move, "heal", None)
+    if heal and heal > 0:
+        effects.append(f"heals {int(heal * 100)}% of user's max HP")
+
+    # Drain
+    drain = getattr(move, "drain", None)
+    if drain and drain > 0:
+        effects.append(f"drains {int(drain * 100)}% of damage dealt")
+
+    # Recoil
+    recoil = getattr(move, "recoil", None)
+    if recoil and recoil > 0:
+        effects.append(f"user takes {int(recoil * 100)}% recoil damage")
+
+    # Self-switch (U-turn, Volt Switch, etc.)
+    if getattr(move, "self_switch", None):
+        effects.append("user switches out after attacking")
+
+    # Force switch (Roar, Whirlwind, etc.)
+    if getattr(move, "force_switch", None):
+        effects.append("forces the target to switch out")
+
+    # Weather
+    weather = getattr(move, "weather", None)
+    if weather:
+        effects.append(f"sets {weather.name.lower().replace('_', ' ')}")
+
+    # Terrain
+    terrain = getattr(move, "terrain", None)
+    if terrain:
+        effects.append(f"sets {terrain.name.lower().replace('_', ' ')}")
+
+    # Priority
+    priority = getattr(move, "priority", 0)
+    if priority > 0:
+        effects.append(f"priority +{priority} (moves first)")
+    elif priority < 0:
+        effects.append(f"priority {priority} (moves last)")
+
+    # Secondary effects
+    secondary = getattr(move, "secondary", None)
+    if secondary and isinstance(secondary, list):
+        for sec in secondary:
+            if isinstance(sec, dict):
+                chance = sec.get("chance", 100)
+                if "status" in sec:
+                    effects.append(f"{chance}% chance to inflict {sec['status']}")
+                if "boosts" in sec:
+                    for stat, val in sec["boosts"].items():
+                        direction = "raise" if val > 0 else "lower"
+                        effects.append(f"{chance}% chance to {direction} target's {stat.upper()}")
+                if "self" in sec and isinstance(sec["self"], dict) and "boosts" in sec["self"]:
+                    for stat, val in sec["self"]["boosts"].items():
+                        direction = "raise" if val > 0 else "lower"
+                        effects.append(f"{chance}% chance to {direction} user's {stat.upper()}")
+                if "volatileStatus" in sec:
+                    effects.append(f"{chance}% chance to cause {sec['volatileStatus']}")
+
+    # Multi-hit
+    n_hit = getattr(move, "n_hit", (1, 1))
+    if n_hit != (1, 1):
+        if n_hit[0] == n_hit[1]:
+            effects.append(f"hits {n_hit[0]} times")
+        else:
+            effects.append(f"hits {n_hit[0]}-{n_hit[1]} times")
+
+    return "; ".join(effects) if effects else ""
+
+
 def _format_move(move: Move) -> str:
-    """Format a single move with its key attributes."""
+    """Format a single move with its key attributes and effect description."""
     parts = [
         f"{move.id.replace('-', ' ').title()}",
         f"Type: {move.type.name.capitalize() if move.type else 'Unknown'}",
@@ -59,9 +187,12 @@ def _format_move(move: Move) -> str:
     ]
     if move.current_pp is not None:
         parts.append(f"PP: {move.current_pp}/{move.max_pp}")
-    # Priority moves
-    if move.priority != 0:
-        parts.append(f"Priority: {'+' if move.priority > 0 else ''}{move.priority}")
+
+    # Add effect description
+    effect = _describe_move_effect(move)
+    if effect:
+        parts.append(f"Effect: {effect}")
+
     return " | ".join(parts)
 
 
