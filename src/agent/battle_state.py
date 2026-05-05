@@ -93,6 +93,15 @@ def serialize_battle(battle: AbstractBattle) -> str:
             sections.append(f"  Ability: {active.ability}")
         if active.item:
             sections.append(f"  Item: {active.item}")
+        # Include stats for damage estimation
+        if active.stats:
+            stats = active.stats
+            stat_parts = []
+            for stat_name in ["atk", "def", "spa", "spd", "spe"]:
+                if stat_name in stats:
+                    stat_parts.append(f"{stat_name.upper()}: {stats[stat_name]}")
+            if stat_parts:
+                sections.append(f"  Stats: {', '.join(stat_parts)}")
 
     # ── Available moves ───────────────────────────────────────────
     if battle.available_moves:
@@ -133,6 +142,25 @@ def serialize_battle(battle: AbstractBattle) -> str:
             sections.append(f"  Ability: {opp.ability}")
         if opp.item:
             sections.append(f"  Item: {opp.item}")
+
+        # Show known opponent moves (observed in battle)
+        known_moves = list(opp.moves.values())
+        if known_moves:
+            move_names = [m.id.replace('-', ' ').title() for m in known_moves]
+            sections.append(f"  Known moves: {', '.join(move_names)}")
+
+        # Speed comparison (crucial for decision-making)
+        if active and not isinstance(active, list) and active.stats and opp.base_stats:
+            our_spe = active.stats.get("spe", 0)
+            # Estimate opponent speed from base stats (rough)
+            opp_base_spe = opp.base_stats.get("spe", 0)
+            if our_spe > 0 and opp_base_spe > 0:
+                if our_spe > opp_base_spe * 1.2:
+                    sections.append("  Speed: You are likely FASTER")
+                elif opp_base_spe > our_spe * 1.2:
+                    sections.append("  Speed: Opponent is likely FASTER")
+                else:
+                    sections.append("  Speed: Similar speed — uncertain who moves first")
 
     # ── Opponent's known team ─────────────────────────────────────
     opp_team = battle.opponent_team

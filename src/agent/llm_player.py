@@ -76,24 +76,59 @@ class LLMPlayer(Player):
         try:
             resp = self._client.chat.completions.create(
                 model=self._model, messages=messages,
-                temperature=self._temperature, max_tokens=300,
+                temperature=self._temperature, max_tokens=800,
             )
-            llm_output = resp.choices[0].message.content.strip()
+            choice = resp.choices[0]
+            llm_output = (choice.message.content or "").strip()
+
+            # DeepSeek Reasoner puts reasoning in a separate field
+            reasoning = getattr(choice.message, "reasoning_content", None)
+            if reasoning and self._verbose:
+                logger.info(f"LLM reasoning:\n{reasoning}")
+
             if self._verbose:
                 logger.info(f"LLM response:\n{llm_output}")
 
-            self._turn_history.append({"prompt": user_prompt, "response": llm_output})
-            order = self._parse_action(llm_output, battle)
+            # Combine reasoning + content for parsing (action might be in either)
+            full_output = llm_output
+            if reasoning and not llm_output:
+                full_output = reasoning
+
+            self._turn_history.append({"prompt": user_prompt, "response": llm_output or "(reasoning only)"})
+            order = self._parse_action(full_output, battle)
             if order is not None:
                 return order
-            logger.warning(f"Turn {battle.turn}: couldn't parse LLM response, using random")
+            logger.warning(
+                f"Turn {battle.turn}: couldn't parse LLM response, using random. "
+                f"Response: {full_output[:200]}"
+            )
         except Exception as e:
             logger.error(f"Turn {battle.turn}: LLM call failed: {e}")
 
         return self.choose_random_move(battle)
 
     def _parse_action(self, llm_output: str, battle: AbstractBattle) -> BattleOrder | None:
-        match = re.search(r"ACTION:\s*(MOVE|SWITCH)\s+(\d+)", llm_output, re.IGNORECASE)
+        # Strip <think>...</think> tags (DeepSeek Reasoner)
+        cleaned = re.sub(r"<think>.*?</think>", "", llm_output, flags=re.DOTALL).strip()
+
+        # Try multiple patterns in order of specificity
+        patterns = [
+            r"ACTION:\s*(MOVE|SWITCH)\s+(\d+)",      # ACTION: MOVE 2
+            r"\*\*ACTION:\s*(MOVE|SWITCH)\s+(\d+)",   # **ACTION: MOVE 2
+            r"(MOVE|SWITCH)\s+(\d+)\s*$",             # MOVE 2 (at end of text)
+            r"(?:use|choose|go with|pick)\s+(MOVE|SWITCH)\s+(\d+)",  # "use MOVE 2"
+        ]
+
+        match = None
+        for pattern in patterns:
+            match = re.search(pattern, cleaned, re.IGNORECASE | re.MULTILINE)
+            if match:
+                break
+
+        if not match:
+            # Last resort: look for just "move N" or "switch N" anywhere
+            match = re.search(r"\b(move|switch)\s+(\d+)\b", cleaned, re.IGNORECASE)
+
         if not match:
             return None
 
