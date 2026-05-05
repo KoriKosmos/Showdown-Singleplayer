@@ -1,0 +1,22 @@
+[project]
+name = "showdown-singleplayer"
+version = "0.1.0"
+description = "An agentic AI bot that plays Pokémon Showdown autonomously using poke-env and LLMs."
+readme = "README.md"
+requires-python = ">= 3.10"
+license = { text = "MIT" }
+
+dependencies = [
+    "poke-env >= 0.15.0",
+    "openai >= 1.0.0",
+    "python-dotenv >= 1.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest >= 8.0",
+    "pytest-asyncio >= 0.23",
+]
+
+[project.scripts]
+showdown-bot = "src.main:cli_main"

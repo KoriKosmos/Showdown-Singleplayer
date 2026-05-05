@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+
+# Environment
+.env
+
+# Showdown server (cloned locally)
+pokemon-showdown/
+.showdown.pid
+
+# IDE
+.vscode/
+.idea/
+
+# Replays
+replays/
+
+# OS
+.DS_Store
+Thumbs.db
