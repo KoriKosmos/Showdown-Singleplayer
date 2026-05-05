@@ -4,6 +4,11 @@ llm_player.py — LLM-powered Pokémon Showdown player.
 Subclasses poke-env's Player to use an LLM as the decision-making brain.
 Supports any OpenAI-compatible API (OpenAI, DeepSeek, Ollama, etc.) via
 the base_url parameter or LLM_BASE_URL env var.
+
+Features:
+- Dynamic turn history based on model context window
+- Smogon knowledge integration (random battle sets, strategy tips)
+- Robust response parsing (handles <think> tags, multiple formats)
 """
 
 from __future__ import annotations
@@ -21,9 +26,51 @@ from poke_env.player.battle_order import BattleOrder
 
 from src.agent.battle_state import serialize_battle
 from src.agent.prompts import SYSTEM_PROMPT, build_turn_prompt
+from src.agent.knowledge import get_battle_knowledge
 
 load_dotenv()
 logger = logging.getLogger(__name__)
+
+# Model context window sizes (approx tokens) and recommended history turns.
+# Larger context = more turns of history = better continuity.
+MODEL_PROFILES = {
+    # DeepSeek
+    "deepseek-reasoner": {"context": 64000, "history_turns": 8, "max_tokens": 1200},
+    "deepseek-chat":     {"context": 64000, "history_turns": 6, "max_tokens": 800},
+    # OpenAI
+    "gpt-4o":            {"context": 128000, "history_turns": 10, "max_tokens": 800},
+    "gpt-4o-mini":       {"context": 128000, "history_turns": 10, "max_tokens": 600},
+    "gpt-4.1":           {"context": 1000000, "history_turns": 15, "max_tokens": 800},
+    "gpt-4.1-mini":      {"context": 1000000, "history_turns": 15, "max_tokens": 600},
+    "gpt-4-turbo":       {"context": 128000, "history_turns": 10, "max_tokens": 800},
+    "o1":                {"context": 200000, "history_turns": 12, "max_tokens": 1200},
+    "o3":                {"context": 200000, "history_turns": 12, "max_tokens": 1200},
+    "o3-mini":           {"context": 200000, "history_turns": 12, "max_tokens": 800},
+    "o4-mini":           {"context": 200000, "history_turns": 12, "max_tokens": 800},
+    # Anthropic (via compatible API)
+    "claude-sonnet":     {"context": 200000, "history_turns": 12, "max_tokens": 800},
+    "claude-opus":       {"context": 200000, "history_turns": 12, "max_tokens": 1000},
+    # Local / small models
+    "llama3":            {"context": 8000,  "history_turns": 2, "max_tokens": 400},
+    "llama3.1":          {"context": 128000, "history_turns": 8, "max_tokens": 600},
+    "mistral":           {"context": 32000, "history_turns": 4, "max_tokens": 400},
+    "gemma2":            {"context": 8000,  "history_turns": 2, "max_tokens": 400},
+}
+
+# Default for unknown models
+DEFAULT_PROFILE = {"context": 32000, "history_turns": 4, "max_tokens": 600}
+
+
+def _get_model_profile(model: str) -> dict:
+    """Get the profile for a model, with fuzzy matching."""
+    # Exact match
+    if model in MODEL_PROFILES:
+        return MODEL_PROFILES[model]
+    # Partial match (e.g. "gpt-4o-2024-05-13" matches "gpt-4o")
+    for key, profile in MODEL_PROFILES.items():
+        if model.startswith(key):
+            return profile
+    return DEFAULT_PROFILE
 
 
 class LLMPlayer(Player):
@@ -48,6 +95,11 @@ class LLMPlayer(Player):
         self._temperature = temperature
         self._verbose = verbose
 
+        # Model-specific settings
+        self._profile = _get_model_profile(self._model)
+        self._history_turns = self._profile["history_turns"]
+        self._max_tokens = self._profile["max_tokens"]
+
         # The OpenAI client works with any compatible API via base_url
         client_kwargs = {"api_key": api_key or os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY")}
         if self._base_url:
@@ -58,17 +110,40 @@ class LLMPlayer(Player):
 
         if self._verbose:
             provider = self._base_url or "OpenAI"
-            logger.info(f"LLM provider: {provider}, model: {self._model}")
+            logger.info(
+                f"LLM config: provider={provider}, model={self._model}, "
+                f"history_turns={self._history_turns}, max_tokens={self._max_tokens}"
+            )
 
     def choose_move(self, battle: AbstractBattle) -> BattleOrder:
         state_text = serialize_battle(battle)
-        user_prompt = build_turn_prompt(state_text, force_switch=battle.force_switch)
+
+        # Fetch Smogon knowledge for active Pokémon
+        knowledge_text = ""
+        try:
+            our_species = battle.active_pokemon.species if battle.active_pokemon else ""
+            opp_species = (
+                battle.opponent_active_pokemon.species
+                if battle.opponent_active_pokemon
+                else ""
+            )
+            if our_species or opp_species:
+                knowledge_text = get_battle_knowledge(our_species, opp_species)
+        except Exception as e:
+            logger.debug(f"Knowledge fetch failed: {e}")
+
+        user_prompt = build_turn_prompt(
+            state_text,
+            force_switch=battle.force_switch,
+            knowledge_text=knowledge_text,
+        )
 
         if self._verbose:
             logger.info(f"\nTurn {battle.turn} prompt:\n{user_prompt}")
 
+        # Build messages with dynamic history depth
         messages = [{"role": "system", "content": SYSTEM_PROMPT}]
-        for entry in self._turn_history[-3:]:
+        for entry in self._turn_history[-self._history_turns:]:
             messages.append({"role": "user", "content": entry["prompt"]})
             messages.append({"role": "assistant", "content": entry["response"]})
         messages.append({"role": "user", "content": user_prompt})
@@ -76,7 +151,7 @@ class LLMPlayer(Player):
         try:
             resp = self._client.chat.completions.create(
                 model=self._model, messages=messages,
-                temperature=self._temperature, max_tokens=800,
+                temperature=self._temperature, max_tokens=self._max_tokens,
             )
             choice = resp.choices[0]
             llm_output = (choice.message.content or "").strip()
@@ -115,6 +190,7 @@ class LLMPlayer(Player):
         patterns = [
             r"ACTION:\s*(MOVE|SWITCH)\s+(\d+)",      # ACTION: MOVE 2
             r"\*\*ACTION:\s*(MOVE|SWITCH)\s+(\d+)",   # **ACTION: MOVE 2
+            r"\*\*ACTION\*\*:\s*(MOVE|SWITCH)\s+(\d+)", # **ACTION**: MOVE 2
             r"(MOVE|SWITCH)\s+(\d+)\s*$",             # MOVE 2 (at end of text)
             r"(?:use|choose|go with|pick)\s+(MOVE|SWITCH)\s+(\d+)",  # "use MOVE 2"
         ]

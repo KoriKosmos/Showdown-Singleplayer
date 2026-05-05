@@ -120,9 +120,34 @@ ACTION: MOVE 4
 My Dragapult is at 15% HP. The opponent's Kingambit will KO me regardless. Rather than wasting a switch (taking hazard damage), I'll fire off a Shadow Ball for chip damage, then bring in my Fighting-type safely after Dragapult faints.
 ACTION: MOVE 2
 
-### Example 5 — Priority Move
-My Scizor vs their weakened Dragapult (20% HP). Dragapult is much faster, but Bullet Punch is a priority move AND Steel-type is super effective against Fairy... wait, Dragapult is Dragon/Ghost. Bullet Punch is only neutral. But at 20% HP, STAB Bullet Punch with Technician should still KO.
-ACTION: MOVE 3"""
+### Example 5 — Contrary Ability
+My Serperior has Contrary, which REVERSES stat changes. Leaf Storm normally drops Sp.Atk by 2 stages, but with Contrary it BOOSTS by 2 instead! Leaf Storm is Serperior's best move — spam it for escalating damage.
+ACTION: MOVE 4
+
+## CRITICAL MOVE RULES (memorize these)
+- **Leech Seed** fails on Grass-types and on Pokémon already seeded. NEVER use it twice on the same target.
+- **First Impression** only works on the FIRST TURN the user is sent out. After that it always fails.
+- **Fake Out** only works on the first turn the user is sent out.
+- **Sucker Punch** fails if the opponent uses a status move (non-damaging move).
+- **Protect/Detect** success rate halves each consecutive use. Don't spam it.
+- **Rest** fails at full HP. It puts the user to sleep for 2 turns to fully heal.
+- **Status moves** (Thunder Wave, Will-O-Wisp, Toxic) fail on already-statused Pokémon.
+- **Thunder Wave** fails on Electric and Ground types.
+- **Will-O-Wisp** fails on Fire types. **Toxic** fails on Poison and Steel types.
+- **Substitute** costs 25% HP. Don't use it at low HP.
+- **Rapid Spin / Defog** removes entry hazards — use them if hazards are hurting your team.
+- **U-turn / Volt Switch / Flip Turn** deal damage AND switch — great for maintaining momentum.
+- **Healing moves** (Recover, Roost, Soft-Boiled): use when you can survive the opponent's next hit.
+- **Roost** removes Flying type for the turn it's used.
+
+## KEY ABILITY INTERACTIONS
+- **Contrary** (Serperior, Lurantis): stat drops become boosts and vice versa. Leaf Storm/Overheat/Superpower become AMAZING.
+- **Tinted Lens** (Lokix, Yanmega): "not very effective" moves deal neutral damage. Makes STAB moves almost unresisted.
+- **Levitate**: immune to Ground moves.
+- **Sturdy**: survives any one-hit KO at full HP (like a Focus Sash).
+- **Intimidate**: lowers opponent's Attack on switch-in.
+- **Magic Bounce**: reflects status moves back at the user.
+- **Unaware**: ignores the opponent's stat boosts when calculating damage."""
 
 
 FORCED_SWITCH_ADDENDUM = """
@@ -136,22 +161,38 @@ Choose the best switch-in considering:
 Respond with: ACTION: SWITCH <number>"""
 
 
-def build_turn_prompt(battle_state_text: str, force_switch: bool = False) -> str:
+def build_turn_prompt(
+    battle_state_text: str,
+    force_switch: bool = False,
+    knowledge_text: str = "",
+) -> str:
     """
-    Combine the serialized battle state with appropriate instructions.
+    Combine the serialized battle state with knowledge and instructions.
 
     Args:
         battle_state_text: Output of battle_state.serialize_battle()
         force_switch: Whether the player is forced to switch
+        knowledge_text: Optional Smogon strategy data for the Pokémon in play
 
     Returns:
         Complete user message for the LLM
     """
     prompt = f"""Current battle state:
 
-{battle_state_text}
+{battle_state_text}"""
 
-Analyze the situation and choose the optimal action."""
+    if knowledge_text:
+        prompt += f"""
+
+--- SMOGON STRATEGY DATA ---
+{knowledge_text}
+
+Use this data to understand each Pokémon's intended role and optimal play patterns."""
+
+    prompt += """
+
+Analyze the situation and choose the optimal action. End your response with:
+ACTION: MOVE <number> or ACTION: SWITCH <number>"""
 
     if force_switch:
         prompt += FORCED_SWITCH_ADDENDUM
